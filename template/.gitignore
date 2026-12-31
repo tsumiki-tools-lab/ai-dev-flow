@@ -2,8 +2,12 @@ node_modules/
 .next/
 .open-next/
 .wrangler/
-.dev.vars
+next-env.d.ts
+AGENTS.md
+tsconfig.tsbuildinfo
 .env*
-!.env.example
+.dev.vars*
+playwright-report/
+test-results/
+coverage/
 *.log
-*.tsbuildinfo

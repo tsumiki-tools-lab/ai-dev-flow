@@ -1,0 +1,290 @@
+# マージ後: 照合 → 反映 → 反映後の確認。合格と確かめられない時は閉じる
+# 手順の順番と条件の理由は docs/features/反映とログイン.md（3章、5章、6章、12章）
+name: deploy-dev
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-dev
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: 照合
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      verified: ${{ steps.verify.outputs.verified }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+      - name: 照合する
+        id: verify
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/verify-tree.mjs
+
+  checks:
+    needs: verify
+    # 照合の処理そのものが失敗した時も、テストを行う
+    if: ${{ !cancelled() && (needs.verify.result != 'success' || needs.verify.outputs.verified != 'true') }}
+    uses: ./.github/workflows/checks.yml
+
+  deploy:
+    name: 反映
+    needs: verify
+    # 反映のスイッチ（変数 DEV_DEPLOY）が on の時だけ反映する
+    if: ${{ needs.verify.result == 'success' && needs.verify.outputs.verified == 'true' && vars.DEV_DEPLOY == 'on' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    outputs:
+      result: ${{ steps.report.outputs.result }}
+    steps:
+      - name: アドレスを伏せ字に登録する
+        timeout-minutes: 1
+        env:
+          DEV_APP_URL: ${{ secrets.DEV_APP_URL }}
+        run: |
+          # 「https://」を除いたアドレスも、記録で伏せ字にする
+          printf '%s\n' "$DEV_APP_URL" | tr -d '\r' | sed -e 's#^[a-zA-Z]*://##' -e 's#/.*##' | while IFS= read -r host; do
+            if [ -n "$host" ]; then echo "::add-mask::$host"; fi
+          done
+      - name: 結果に「始める前」と書く
+        timeout-minutes: 1
+        run: printf '%s' '始める前' > "$RUNNER_TEMP/check-result.txt"
+      - name: 版の中身を取り出す
+        timeout-minutes: 3
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Node.jsを入れる
+        timeout-minutes: 3
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - name: 部品を入れる
+        timeout-minutes: 5
+        run: npm ci
+      - name: 反映してよいかを調べる
+        timeout-minutes: 2
+        env:
+          VERIFIED: ${{ needs.verify.outputs.verified }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: exec node scripts/dev-ops.mjs check-allowed
+      - name: 設定とアドレスの形を調べる
+        id: settings
+        timeout-minutes: 2
+        env:
+          DEV_APP_URL: ${{ secrets.DEV_APP_URL }}
+        run: exec node scripts/dev-ops.mjs check-settings
+      - name: 組み立てる
+        timeout-minutes: 10
+        run: npm run build:cf
+      - name: 確認用のブラウザを入れる
+        if: ${{ steps.settings.outputs.mode == 'open' }}
+        timeout-minutes: 5
+        run: npx playwright install --with-deps chromium
+      # ここから「開ける」の指定の時。中身を送る前に、保護を確かめる
+      - name: 開いているかを問い合わせる
+        id: state
+        if: ${{ steps.settings.outputs.mode == 'open' }}
+        timeout-minutes: 2
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: exec node scripts/dev-ops.mjs query-state deploy
+      - name: 閉じたまま、見本に入れ替える
+        id: probe
+        if: ${{ steps.state.outputs.state == 'closed' }}
+        timeout-minutes: 5
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: exec node scripts/dev-ops.mjs upload-probe
+      - name: 行き渡るまで30秒待つ
+        if: ${{ steps.state.outputs.state == 'closed' }}
+        timeout-minutes: 1
+        run: sleep 30
+      - name: 開ける
+        if: ${{ steps.state.outputs.state == 'closed' }}
+        timeout-minutes: 1
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: exec node scripts/dev-ops.mjs open-address
+      - name: 鍵なしの確認（送る前）
+        id: check_open
+        if: ${{ steps.state.outputs.state == 'open' }}
+        timeout-minutes: 4
+        env:
+          DEV_APP_URL: ${{ secrets.DEV_APP_URL }}
+        run: exec node scripts/dev-ops.mjs check-no-key before-send
+      - name: 鍵なしの確認（見本）
+        id: check_probe
+        if: ${{ steps.state.outputs.state == 'closed' }}
+        timeout-minutes: 7
+        env:
+          DEV_APP_URL: ${{ secrets.DEV_APP_URL }}
+        run: exec node scripts/dev-ops.mjs check-no-key probe
+      - name: 中身を反映する
+        id: deploy
+        if: ${{ steps.settings.outputs.mode == 'open' && (steps.check_open.outcome == 'success' || steps.check_probe.outcome == 'success') }}
+        timeout-minutes: 5
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: exec node scripts/dev-ops.mjs deploy-content open
+      # 反映が失敗しても確かめる。取りやめの時は確かめずに、すぐ閉じる
+      - name: 鍵なしの確認（反映の後）
+        id: check_after
+        if: ${{ !cancelled() && (steps.deploy.outcome == 'success' || steps.deploy.outcome == 'failure') }}
+        timeout-minutes: 4
+        env:
+          DEV_APP_URL: ${{ secrets.DEV_APP_URL }}
+        run: exec node scripts/dev-ops.mjs check-no-key final
+      - name: 鍵ありの確認
+        if: ${{ steps.deploy.outcome == 'success' && steps.check_after.outcome == 'success' }}
+        timeout-minutes: 5
+        env:
+          DEV_APP_URL: ${{ secrets.DEV_APP_URL }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+        run: exec node scripts/dev-ops.mjs check-screen
+      # ここから「閉じる」の指定の時。閉じたと確かめてから、中身を送る
+      - name: 閉じる（中身を送る前）
+        if: ${{ steps.settings.outputs.mode == 'closed' }}
+        timeout-minutes: 1
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: exec node scripts/dev-ops.mjs close-before-send
+      - name: 閉じたことを確かめる
+        if: ${{ steps.settings.outputs.mode == 'closed' }}
+        timeout-minutes: 3
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          DEV_APP_URL: ${{ secrets.DEV_APP_URL }}
+        run: exec node scripts/dev-ops.mjs verify-closed
+      - name: 中身を送る（閉じたまま）
+        if: ${{ steps.settings.outputs.mode == 'closed' }}
+        timeout-minutes: 5
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: exec node scripts/dev-ops.mjs deploy-content closed
+      - name: 閉じたことを確かめる
+        if: ${{ steps.settings.outputs.mode == 'closed' }}
+        timeout-minutes: 3
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          DEV_APP_URL: ${{ secrets.DEV_APP_URL }}
+        run: exec node scripts/dev-ops.mjs verify-closed
+      # ここから、失敗、時間切れ、取りやめの後も動く
+      - name: 閉じるかどうかを判定する
+        id: decide
+        if: ${{ always() }}
+        timeout-minutes: 1
+        run: |
+          # 「始める前」「合格」「閉じた」だけが閉じない。空や知らない文字は閉じる
+          result=$(cat "$RUNNER_TEMP/check-result.txt" 2>/dev/null || true)
+          case "$result" in
+            始める前|合格|閉じた) close=false ;;
+            *) close=true ;;
+          esac
+          echo "close=$close" >> "$GITHUB_OUTPUT"
+          echo "確認の結果：${result:-なし}、閉じるか：$close"
+      - name: 閉じる
+        id: close
+        if: ${{ always() && steps.decide.outputs.close != 'false' }}
+        timeout-minutes: 1
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: exec node scripts/dev-ops.mjs close
+      - name: 閉じたことを確かめる
+        if: ${{ always() && steps.decide.outputs.close != 'false' }}
+        timeout-minutes: 3
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          DEV_APP_URL: ${{ secrets.DEV_APP_URL }}
+        run: exec node scripts/dev-ops.mjs verify-closed
+      - name: 結果を渡す
+        id: report
+        if: ${{ always() }}
+        timeout-minutes: 1
+        run: |
+          result=$(cat "$RUNNER_TEMP/check-result.txt" 2>/dev/null || true)
+          echo "result=$result" >> "$GITHUB_OUTPUT"
+
+  # deploy の結果が「合格」「閉じた」「始める前」のどれでもない時（空も含む）に、別の機械で閉じる
+  close-if-needed:
+    name: 別の機械で閉じる
+    needs: deploy
+    if: ${{ always() && needs.deploy.result != 'skipped' && needs.deploy.outputs.result != '合格' && needs.deploy.outputs.result != '閉じた' && needs.deploy.outputs.result != '始める前' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: アドレスを伏せ字に登録する
+        if: ${{ always() }}
+        timeout-minutes: 1
+        env:
+          DEV_APP_URL: ${{ secrets.DEV_APP_URL }}
+        run: |
+          # 「https://」を除いたアドレスも、記録で伏せ字にする
+          printf '%s\n' "$DEV_APP_URL" | tr -d '\r' | sed -e 's#^[a-zA-Z]*://##' -e 's#/.*##' | while IFS= read -r host; do
+            if [ -n "$host" ]; then echo "::add-mask::$host"; fi
+          done
+      - name: 版の中身を取り出す
+        if: ${{ always() }}
+        timeout-minutes: 3
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Node.jsを入れる
+        if: ${{ always() }}
+        timeout-minutes: 3
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - name: 部品を入れる
+        if: ${{ always() }}
+        timeout-minutes: 5
+        run: npm ci
+      - name: 閉じる
+        id: close
+        if: ${{ always() }}
+        timeout-minutes: 1
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: exec node scripts/dev-ops.mjs close
+      - name: 閉じたことを確かめる
+        if: ${{ always() }}
+        timeout-minutes: 3
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          DEV_APP_URL: ${{ secrets.DEV_APP_URL }}
+        run: exec node scripts/dev-ops.mjs verify-closed
+
+  not-deployed:
+    name: 反映しない
+    needs: verify
+    if: ${{ !cancelled() && (needs.verify.result != 'success' || needs.verify.outputs.verified != 'true') && vars.DEV_DEPLOY == 'on' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: 反映しない理由を出して失敗にする
+        run: |
+          echo "::error::同じ中身の合格の記録を確かめられないため、反映していません。反映するには、新しい申請を出してください"
+          exit 1
