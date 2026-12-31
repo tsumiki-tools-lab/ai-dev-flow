@@ -1,6 +1,6 @@
 name: 共通部品の確認
 
-# 共通部品を、同じリポジトリのひな形（template/）で動かして確かめる。
+# このリポジトリに置いた物が動くかを確かめる。鍵は使わず、公開（デプロイ）もしない。
 on:
   pull_request:
   push:
@@ -10,7 +10,51 @@ permissions:
   contents: read
 
 jobs:
+  # 共通の自動テスト（app-test.yml）を、小さな見本で動かす
   test:
     uses: ./.github/workflows/app-test.yml
     with:
-      working-directory: template
+      working-directory: examples/test-only
+
+  # ひな形（template/）の検査。中身は template/.github/workflows/checks.yml と同じにする
+  template-quality:
+    name: ひな形の品質
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: template
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: template/.nvmrc
+          cache: npm
+          cache-dependency-path: template/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test -- --reporter=verbose
+
+  template-e2e:
+    name: ひな形の画面
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: template
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: template/.nvmrc
+          cache: npm
+          cache-dependency-path: template/package-lock.json
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npm run build:cf
+      - run: npm run test:e2e

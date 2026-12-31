@@ -1,0 +1,215 @@
+# 統括者が手で動かす: 閉じる、前の版に戻す、確認だけをする
+# 手順の順番と条件の理由は docs/features/反映とログイン.md（6章、7章、12章）
+name: 止める・戻す
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: すること
+        required: true
+        type: choice
+        options: [閉じる, 戻す, 確認]
+      version:
+        description: 版の7桁（「戻す」と「確認」の時だけ。「閉じる」は空欄でよい）
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+# 反映と同じ組。「閉じる」の時だけ、動いている反映や「戻す」を取りやめる
+concurrency:
+  group: deploy-dev
+  cancel-in-progress: ${{ inputs.action == '閉じる' }}
+
+jobs:
+  operate:
+    name: 止める・戻す
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    outputs:
+      result: ${{ steps.report.outputs.result }}
+    steps:
+      - name: アドレスを伏せ字に登録する
+        timeout-minutes: 1
+        env:
+          DEV_APP_URL: ${{ secrets.DEV_APP_URL }}
+        run: |
+          # 「https://」を除いたアドレスも、記録で伏せ字にする
+          printf '%s\n' "$DEV_APP_URL" | tr -d '\r' | sed -e 's#^[a-zA-Z]*://##' -e 's#/.*##' | while IFS= read -r host; do
+            if [ -n "$host" ]; then echo "::add-mask::$host"; fi
+          done
+      # 「閉じる」では書かない。どこで失敗しても、もう一度閉じるため
+      - name: 結果に「始める前」と書く
+        if: ${{ inputs.action != '閉じる' }}
+        timeout-minutes: 1
+        run: printf '%s' '始める前' > "$RUNNER_TEMP/check-result.txt"
+      - name: 版の中身を取り出す
+        timeout-minutes: 3
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Node.jsを入れる
+        timeout-minutes: 3
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - name: 部品を入れる
+        timeout-minutes: 5
+        run: npm ci
+      - name: 版と登録したアドレスを調べる
+        if: ${{ inputs.action != '閉じる' }}
+        timeout-minutes: 2
+        env:
+          VERSION: ${{ inputs.version }}
+          DEV_APP_URL: ${{ secrets.DEV_APP_URL }}
+        run: exec node scripts/dev-ops.mjs check-operate-input
+      - name: 確認用のブラウザを入れる
+        if: ${{ inputs.action != '閉じる' }}
+        timeout-minutes: 5
+        run: npx playwright install --with-deps chromium
+      - name: 戻す版を探す
+        id: find
+        if: ${{ inputs.action == '戻す' }}
+        timeout-minutes: 3
+        env:
+          VERSION: ${{ inputs.version }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: exec node scripts/dev-ops.mjs find-version
+      - name: 開いているかを問い合わせる
+        id: state
+        if: ${{ inputs.action != '閉じる' }}
+        timeout-minutes: 2
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: exec node scripts/dev-ops.mjs query-state ${{ inputs.action == '戻す' && 'rollback' || 'verify' }}
+      - name: 鍵なしの確認（戻す前）
+        id: check_before
+        if: ${{ inputs.action == '戻す' }}
+        timeout-minutes: 4
+        env:
+          DEV_APP_URL: ${{ secrets.DEV_APP_URL }}
+        run: exec node scripts/dev-ops.mjs check-no-key before-send
+      - name: 前の版に戻す
+        id: rollback
+        if: ${{ steps.check_before.outcome == 'success' }}
+        timeout-minutes: 5
+        env:
+          VERSION_ID: ${{ steps.find.outputs.version_id }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: exec node scripts/dev-ops.mjs rollback
+      # 戻すのが失敗しても確かめる。取りやめの時は確かめずに、すぐ閉じる
+      - name: 鍵なしの確認（戻した後）
+        id: check_after
+        if: ${{ !cancelled() && (steps.rollback.outcome == 'success' || steps.rollback.outcome == 'failure') }}
+        timeout-minutes: 4
+        env:
+          DEV_APP_URL: ${{ secrets.DEV_APP_URL }}
+        run: exec node scripts/dev-ops.mjs check-no-key final
+      - name: 鍵なしの確認
+        id: check_now
+        if: ${{ inputs.action == '確認' }}
+        timeout-minutes: 4
+        env:
+          DEV_APP_URL: ${{ secrets.DEV_APP_URL }}
+        run: exec node scripts/dev-ops.mjs check-no-key final
+      - name: 鍵ありの確認
+        if: ${{ (steps.rollback.outcome == 'success' && steps.check_after.outcome == 'success') || steps.check_now.outcome == 'success' }}
+        timeout-minutes: 5
+        env:
+          VERSION: ${{ inputs.version }}
+          DEV_APP_URL: ${{ secrets.DEV_APP_URL }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+        run: exec node scripts/dev-ops.mjs check-screen
+      # ここから、失敗、時間切れ、取りやめの後も動く
+      - name: 閉じるかどうかを判定する
+        id: decide
+        if: ${{ always() }}
+        timeout-minutes: 1
+        run: |
+          # 「始める前」「合格」「閉じた」だけが閉じない。空や知らない文字は閉じる
+          result=$(cat "$RUNNER_TEMP/check-result.txt" 2>/dev/null || true)
+          case "$result" in
+            始める前|合格|閉じた) close=false ;;
+            *) close=true ;;
+          esac
+          echo "close=$close" >> "$GITHUB_OUTPUT"
+          echo "確認の結果：${result:-なし}、閉じるか：$close"
+      - name: 閉じる
+        id: close
+        if: ${{ always() && steps.decide.outputs.close != 'false' }}
+        timeout-minutes: 1
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: exec node scripts/dev-ops.mjs close
+      - name: 閉じたことを確かめる
+        if: ${{ always() && steps.decide.outputs.close != 'false' }}
+        timeout-minutes: 3
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          DEV_APP_URL: ${{ secrets.DEV_APP_URL }}
+        run: exec node scripts/dev-ops.mjs verify-closed
+      - name: 結果を渡す
+        id: report
+        if: ${{ always() }}
+        timeout-minutes: 1
+        run: |
+          result=$(cat "$RUNNER_TEMP/check-result.txt" 2>/dev/null || true)
+          echo "result=$result" >> "$GITHUB_OUTPUT"
+
+  # operate の結果が「合格」「閉じた」「始める前」のどれでもない時（空も含む）に、別の機械で閉じる
+  close-if-needed:
+    name: 別の機械で閉じる
+    needs: operate
+    if: ${{ always() && needs.operate.result != 'skipped' && needs.operate.outputs.result != '合格' && needs.operate.outputs.result != '閉じた' && needs.operate.outputs.result != '始める前' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - name: アドレスを伏せ字に登録する
+        if: ${{ always() }}
+        timeout-minutes: 1
+        env:
+          DEV_APP_URL: ${{ secrets.DEV_APP_URL }}
+        run: |
+          # 「https://」を除いたアドレスも、記録で伏せ字にする
+          printf '%s\n' "$DEV_APP_URL" | tr -d '\r' | sed -e 's#^[a-zA-Z]*://##' -e 's#/.*##' | while IFS= read -r host; do
+            if [ -n "$host" ]; then echo "::add-mask::$host"; fi
+          done
+      - name: 版の中身を取り出す
+        if: ${{ always() }}
+        timeout-minutes: 3
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Node.jsを入れる
+        if: ${{ always() }}
+        timeout-minutes: 3
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - name: 部品を入れる
+        if: ${{ always() }}
+        timeout-minutes: 5
+        run: npm ci
+      - name: 閉じる
+        id: close
+        if: ${{ always() }}
+        timeout-minutes: 1
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: exec node scripts/dev-ops.mjs close
+      - name: 閉じたことを確かめる
+        if: ${{ always() }}
+        timeout-minutes: 3
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          DEV_APP_URL: ${{ secrets.DEV_APP_URL }}
+        run: exec node scripts/dev-ops.mjs verify-closed

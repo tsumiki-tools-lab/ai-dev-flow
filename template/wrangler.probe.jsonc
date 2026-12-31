@@ -1,0 +1,10 @@
+// 見本（「準備中」とだけ出す画面）を、閉じたまま入れるための設定。
+// もとになる設計：docs/features/反映とログイン.md（3章、12章）
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "app-starter-dev",
+  "main": "scripts/probe-worker.mjs",
+  "compatibility_date": "2026-12-16",
+  "workers_dev": false,
+  "preview_urls": false
+}

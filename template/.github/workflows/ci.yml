@@ -1,0 +1,50 @@
+# 申請の時: 検査 → 合格の記録
+name: ci
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    uses: ./.github/workflows/checks.yml
+
+  result:
+    name: 合格判定
+    needs: checks
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - name: 検査の結果を確かめる
+        env:
+          CHECKS_RESULT: ${{ needs.checks.result }}
+        run: |
+          if [ "$CHECKS_RESULT" != "success" ]; then
+            echo "検査が合格していません: $CHECKS_RESULT"
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: 合格の記録を作る
+        id: record
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          tree_hash=$(git rev-parse 'HEAD^{tree}')
+          printf '{"treeHash":"%s","pullRequestNumber":%d,"headSha":"%s"}\n' \
+            "$tree_hash" "$PR_NUMBER" "$HEAD_SHA" > verified-tree.json
+          echo "tree_hash=$tree_hash" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verified-tree-${{ steps.record.outputs.tree_hash }}
+          path: verified-tree.json
+          if-no-files-found: error
+          retention-days: 90
+          overwrite: true

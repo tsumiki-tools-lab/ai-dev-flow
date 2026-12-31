@@ -1,0 +1,8 @@
+// 閉じるための設定。中身は送らず、アドレスの開け閉めだけに使う。
+// もとになる設計：docs/features/反映とログイン.md（12章「閉じる」）
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "app-starter-dev",
+  "workers_dev": false,
+  "preview_urls": false
+}

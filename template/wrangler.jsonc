@@ -1,0 +1,16 @@
+// アプリの反映の設定。
+// workers_dev が「開ける（true）」か「閉じる（false）」かの指定で、これを正とする。preview_urls は常に false。
+// もとになる設計：docs/features/反映とログイン.md（3章、4章）
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "app-starter-dev",
+  "main": ".open-next/worker.js",
+  "assets": {
+    "directory": ".open-next/assets",
+    "binding": "ASSETS"
+  },
+  "compatibility_date": "2026-12-16",
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
+  "workers_dev": false,
+  "preview_urls": false
+}
