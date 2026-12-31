@@ -1,0 +1,7 @@
+{
+  "name": "dev-flow",
+  "version": "3.0.0",
+  "description": "アプリ作りの6つの担当と、要件の聞き取りから公開までの手順",
+  "author": { "name": "tsumiki-tools-lab" },
+  "license": "MIT"
+}

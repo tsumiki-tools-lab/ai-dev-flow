@@ -1,0 +1,10 @@
+{
+  "extraKnownMarketplaces": {
+    "ai-dev-flow": {
+      "source": { "source": "github", "repo": "tsumiki-tools-lab/ai-dev-flow" }
+    }
+  },
+  "enabledPlugins": {
+    "dev-flow@ai-dev-flow": true
+  }
+}

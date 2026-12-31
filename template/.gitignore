@@ -11,3 +11,5 @@ playwright-report/
 test-results/
 coverage/
 *.log
+# 会話の引き継ぎメモ（手元だけに置く）
+docs/handoff.md

@@ -1,0 +1,12 @@
+{
+  "name": "ai-dev-flow",
+  "description": "コードを読まない人が、Claude Codeにアプリ作りを頼むための部品",
+  "owner": { "name": "tsumiki-tools-lab" },
+  "plugins": [
+    {
+      "name": "dev-flow",
+      "source": "./plugins/dev-flow",
+      "description": "アプリ作りの6つの担当と、要件の聞き取りから公開までの手順"
+    }
+  ]
+}
