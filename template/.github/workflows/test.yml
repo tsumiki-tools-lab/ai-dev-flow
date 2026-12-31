@@ -1,0 +1,14 @@
+name: テスト
+
+# マージ申請の時と、本流に入った時に自動でテストする。公開はしない。
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    uses: tsumiki-tools-lab/ai-dev-flow/.github/workflows/app-test.yml@v1

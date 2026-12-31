@@ -1,0 +1,16 @@
+name: 共通部品の確認
+
+# 共通部品を、同じリポジトリのひな形（template/）で動かして確かめる。
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    uses: ./.github/workflows/app-test.yml
+    with:
+      working-directory: template

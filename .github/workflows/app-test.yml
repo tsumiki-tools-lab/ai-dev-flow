@@ -1,0 +1,96 @@
+name: 共通の自動テスト
+
+# 各アプリから呼び出して使う共通部品。テストだけを行い、公開（デプロイ）はしない。
+# 鍵（Secrets）は受け取らない。
+
+on:
+  workflow_call:
+    inputs:
+      node-version:
+        description: Node.js のバージョン
+        type: string
+        default: '24'
+      working-directory:
+        description: package.json があるフォルダ
+        type: string
+        default: '.'
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: 自動テスト
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: ${{ inputs.node-version }}
+          cache: npm
+          cache-dependency-path: ${{ inputs.working-directory }}/package-lock.json
+
+      # 既存のテストを書き換えて合格させていないかを、人が気づけるようにする（不合格にはしない）
+      - name: 既存のテストの変更を調べる
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          changed=$(git -c core.quotepath=false diff --no-renames --name-only --diff-filter=MD "$BASE_SHA...HEAD" -- "$(git rev-parse --show-toplevel)")
+          tests=$(grep -E '(\.(test|spec)\.[^/]+$|(^|/)tests?/|(^|/)(vitest|playwright)\.config\.|^\.github/workflows/)' <<<"$changed" || true)
+          if [ -n "$tests" ]; then
+            {
+              echo "## ⚠️ 既存のテスト、またはテストの設定が変更・削除されています"
+              echo "マージの前に、理由をAIに確認してください。"
+              echo '```'
+              echo "$tests"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "::warning title=既存のテストの変更あり::マージの前に、理由をAIに確認してください"
+          fi
+
+      - name: 部品を入れる
+        id: install
+        run: npm ci --no-audit --no-fund
+
+      - name: 型の検査（TypeScript の場合だけ）
+        id: types
+        run: |
+          if [ -f tsconfig.json ]; then npx --no-install tsc --noEmit --incremental false; else echo "対象外"; fi
+
+      # 型の検査が不合格でも、テストの結果は見えるようにする
+      - name: テスト
+        id: test
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: npm test
+
+      - name: 結果をまとめる
+        if: always()
+        working-directory: .
+        env:
+          INSTALL: ${{ steps.install.outcome }}
+          TYPES: ${{ steps.types.outcome }}
+          TEST: ${{ steps.test.outcome }}
+        run: |
+          mark() { case "$1" in success) echo "✅ 合格";; failure) echo "❌ 不合格";; *) echo "➖ 実行していません";; esac; }
+          {
+            if [ "$INSTALL$TYPES$TEST" = successsuccesssuccess ]; then
+              echo "## ✅ 自動テストに合格しました"
+            else
+              echo "## ❌ 不合格です。マージしないでください"
+            fi
+            echo "| 確認 | 結果 |"
+            echo "|---|---|"
+            echo "| 部品の準備 | $(mark "$INSTALL") |"
+            echo "| 型の検査 | $(mark "$TYPES") |"
+            echo "| テスト | $(mark "$TEST") |"
+          } >> "$GITHUB_STEP_SUMMARY"
