@@ -8,6 +8,12 @@ description: Use when the user asks to build or modify an app, tool or script (�
 **依頼者**は、このアプリを頼んだ人。メインのClaude（統括者）が要件の聞き取り・進行・最終確認をする。メインが要件書を、`app-designer` が設計書を書き、`app-test-designer` が確認表を、`app-test-engineer` がテストプログラムを、`app-engineer` がプログラム本体を作り、`app-reviewer` がコードを確認し、`app-tester` が総合テストと受入テストを実施する。
 すべては、依頼者が承認した要件書から始める。設計書の承認は、依頼者に代わってメインが行う。
 
+## 担当の呼び方と、書類の場所
+- 担当は部品（プラグイン）に入っている。起動する時は、名前の前に `dev-flow:` を付ける（例：`dev-flow:app-designer`）。この文書と担当の定義では、短い名前で書く。
+- 同じ短い名前の担当がフォルダの `.claude/agents/` にもある時は、`dev-flow:` の付いた方を使い、重なっていることを依頼者に知らせる。
+- `docs/`、`tests/` などの場所は、アプリのフォルダから見た場所。1つのフォルダに複数のアプリがある時は、依頼文にアプリのフォルダを書く。
+- 送り先、鍵、作者名、公開の手順など、その場所だけの決まりは `CLAUDE.md` に書いてある。この文書と違う時は、`CLAUDE.md` を優先する。
+
 ## 担当のモデル（使うAIの種類）
 - ふだんはメインをSonnetにする。`app-designer`、`app-test-designer`、`app-test-engineer`、`app-reviewer` はメインと同じモデルで動く（`inherit`）。
 - `app-engineer` と `app-tester` はいつもSonnetで動く。

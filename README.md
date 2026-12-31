@@ -18,8 +18,9 @@
 |---|---|
 | `template/` | 新しいアプリに写すひな形（Next.jsとCloudflare Workers。見本の画面付き） |
 | `template/CLAUDE.md` | アプリの説明と、Claudeが守る決まり |
-| `template/.claude/agents/` | 6つの担当（設計、確認、テスト設計、テスト製造、製造、テスト実施） |
-| `template/.claude/skills/app-build/` | 要件の聞き取りから公開までの手順 |
+| `plugins/dev-flow/agents/` | 6つの担当（設計、確認、テスト設計、テスト製造、製造、テスト実施） |
+| `plugins/dev-flow/skills/app-build/` | 要件の聞き取りから公開までの手順 |
+| `template/.claude/settings.json` | 上の担当と手順を、アプリで使うための設定 |
 | `template/.github/workflows/` | 申請のテスト、開発環境への反映、手動の「止める・戻す」 |
 | `template/docs/` | 仕組みの設計書。Cloudflareの準備の手順も入っている |
 | `.github/workflows/app-test.yml` | 自動テストだけを使いたいアプリ向けの、共通の部品 |
@@ -35,7 +36,17 @@
 1. `template/` の中身を、新しいアプリのフォルダに写します。`.github` や `.claude` など、名前が点で始まる物も含めます。
 2. `CLAUDE.md` の「このアプリについて」と、`package.json`・`package-lock.json` の名前を書き換えます。
 3. GitHubに登録します。本流の名前は `main` にします。
-4. そのフォルダでClaude Codeを開き、「〇〇を作って」と頼みます。
+4. そのフォルダで次の2つを順に実行し、担当と手順の部品を入れます。
+   ```
+   claude plugin marketplace add tsumiki-tools-lab/ai-dev-flow --scope project
+   claude plugin install dev-flow@ai-dev-flow --scope project
+   ```
+5. そのフォルダでClaude Codeを開き、「〇〇を作って」と頼みます。フォルダを信頼するかを聞かれたら、内容を確かめて許可します。
+
+### 担当と手順だけを使う
+今あるアプリでは、`template/` を写さずに、上の4だけを行います。どのアプリも同じ部品を使うので、直した内容を1つずつ写す必要はありません。
+
+新しい版は、自動では入りません。使う時は、そのフォルダで `claude plugin marketplace update ai-dev-flow`、`claude plugin update dev-flow@ai-dev-flow --scope project` を順に実行し、Claude Codeを開き直します。
 
 **写した直後は、どこにも反映しません。** Cloudflareの契約も鍵もいりません。開発環境を使いたくなったら、`template/docs/features/反映とログイン.md` の8章と13章の準備をします。
 
